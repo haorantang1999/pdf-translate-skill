@@ -149,6 +149,7 @@ SERVICES: list[dict] = [
 AGENTS = {
     "claude": "Claude Code（~/.claude/skills/pdf2zh）",
     "opencode": "OpenCode（~/.config/opencode/skills/pdf2zh）",
+    "workbuddy": "WorkBuddy（~/.workbuddy/skills/pdf2zh）",
 }
 
 
@@ -231,7 +232,7 @@ def venv_paths(skill_dir: Path) -> tuple[Path, Path]:
 
 def install_venv(skill_dir: Path, uv: Path) -> None:
     """用 uv 建 .venv 并安装官方 pdf2zh（等价于原项目 conda 环境）。"""
-    pprint("\n[1/4] 创建虚拟环境并安装 pdf2zh（官方 PDFMathTranslate）...")
+    pprint("\n[1/5] 创建虚拟环境并安装 pdf2zh（官方 PDFMathTranslate）...")
     python, _ = venv_paths(skill_dir)
     if python.exists():
         pprint(f"  已存在 {python}，跳过创建。")
@@ -257,7 +258,7 @@ def install_venv(skill_dir: Path, uv: Path) -> None:
 
 def copy_skill_files(skill_dir: Path) -> None:
     """把 SKILL.md / assets / 运行脚本 部署到目标 skills 目录。"""
-    pprint(f"\n[2/4] 部署 skill 文件到 {skill_dir} ...")
+    pprint(f"\n[2/5] 部署 skill 文件到 {skill_dir} ...")
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "assets").mkdir(parents=True, exist_ok=True)
 
@@ -265,14 +266,52 @@ def copy_skill_files(skill_dir: Path) -> None:
         src = REPO_SKILL / name
         if src.exists():
             shutil.copy2(src, skill_dir / name)
-    for name in ("prompt.txt", "glossary.txt", "apply_glossary.py"):
+
+    # assets 下的术语表与工具脚本
+    for name in (
+        "prompt.txt",          # 通用术语表（默认注入）
+        "prompt_llm.txt",      # LLM / 多模态方向术语表
+        "prompt_3d.txt",       # 3D 视觉 / 新视角合成方向术语表
+        "glossary.txt",
+        "apply_glossary.py",
+        "qa_check.py",         # 译文 PDF 一站式验收
+        "audit_cache.py",      # 翻译缓存审计与修复
+        "fix_figure_labels.py",  # 修复图内旋转标签被重排成竖排
+        "fix_watermark.py",    # 去掉 BabelDOC 推广页脚并写回标题
+    ):
         src = REPO_SKILL / "assets" / name
         if src.exists():
             shutil.copy2(src, skill_dir / "assets" / name)
 
+    # patches/：修补上游 pdf2zh / babeldoc 的已知缺陷
+    src_patches = REPO_SKILL / "patches"
+    if src_patches.is_dir():
+        dst_patches = skill_dir / "patches"
+        dst_patches.mkdir(parents=True, exist_ok=True)
+        for p in src_patches.glob("*.py"):
+            shutil.copy2(p, dst_patches / p.name)
+
     write_run_sh(skill_dir)
     write_run_cmd(skill_dir)
     pprint("  已写入 run.sh / run.cmd 一键翻译入口。")
+
+
+def apply_patches(skill_dir: Path) -> None:
+    """修补上游 pdf2zh / babeldoc 的已知缺陷（幂等，可重复运行）。
+
+    这三个缺陷都在 site-packages 里，**每次重装/升级 pdf2zh 都会被覆盖回原版**，
+    所以必须在这里补回来。其中两个是静默失败（不报错但术语约束失效）。
+    """
+    python, _ = venv_paths(skill_dir)
+    repair = REPO_SKILL / "patches" / "repair_env.py"
+    if not repair.exists():
+        return
+    if not python.exists():
+        return
+    pprint("\n[3/5] 修补上游 pdf2zh / babeldoc 的已知缺陷 ...")
+    r = run([str(python), str(repair), "--venv", str(skill_dir / ".venv")])
+    if r.returncode != 0:
+        pprint("  ⚠ 补丁未完全生效，请手动检查 patches/repair_env.py 的输出。")
 
 
 RUN_SH_TEMPLATE = r'''#!/usr/bin/env bash
@@ -287,6 +326,13 @@ set -a
 # shellcheck disable=SC1091
 source "$SKILL_DIR/.env"
 set +a
+
+# --- 环境变量优先：环境变量是唯一事实来源 ---
+# .env 里的 OPENAILIKED_API_KEY 仅作兜底；只要环境变量存在，就以它为准。
+# 这样轮换 key 只需改环境变量，不必再同步文件，避免出现"一处能用一处 401"。
+if [ -n "${MINIMAX_API_KEY:-}" ]; then
+  export OPENAILIKED_API_KEY="$MINIMAX_API_KEY"
+fi
 
 if [ -x "$SKILL_DIR/.venv/Scripts/pdf2zh.exe" ]; then
   PDF2ZH="$SKILL_DIR/.venv/Scripts/pdf2zh.exe"
@@ -316,9 +362,19 @@ exec "$PDF2ZH" "${ARGS[@]}" "$@"
 '''
 
 RUN_CMD_TEMPLATE = r'''@echo off
-rem 一键翻译入口（Windows cmd / PowerShell 用）。用法:  run.cmd paper.pdf -o out\
+rem One-shot PDF translation entry point for Windows (cmd / PowerShell).
+rem Usage: run.cmd paper.pdf -o out\
 setlocal
-for /f "usebackq delims=" %%a in ('findstr /v /b "#" "%~dp0.env"') do set "%%a"
+
+rem Load .env (service / model / API key / terminology prompt).
+rem NOTE: do NOT add "usebackq" here -- with usebackq, single quotes become a
+rem literal string, so the findstr command never executes and EVERY setting
+rem (service, model, API key, prompt) is silently lost.
+for /f "delims=" %%a in ('findstr /v /b "#" "%~dp0.env"') do set "%%a"
+if not defined PDF2ZH_SKILL_DIR set "PDF2ZH_SKILL_DIR=%~dp0"
+
+rem Environment variable wins: MINIMAX_API_KEY is the single source of truth.
+if defined MINIMAX_API_KEY set "OPENAILIKED_API_KEY=%MINIMAX_API_KEY%"
 
 set "PDF2ZH=%~dp0.venv\Scripts\pdf2zh.exe"
 if not exist "%PDF2ZH%" set "PDF2ZH=pdf2zh"
@@ -368,7 +424,7 @@ def ask(prompt: str, default: str = "", secret: bool = False) -> str:
 
 
 def pick_service() -> dict:
-    pprint("\n[3/4] 选择翻译服务：")
+    pprint("\n[4/5] 选择翻译服务：")
     pprint("  " + "-" * 62)
     for i, svc in enumerate(SERVICES, 1):
         star = " *" if svc.get("note") else ""
@@ -474,6 +530,8 @@ def resolve_skill_dir(args) -> Path:
     home = Path.home()
     if args.agent == "opencode":
         base = home / ".config" / "opencode" / "skills"
+    elif args.agent == "workbuddy":
+        base = home / ".workbuddy" / "skills"
     else:
         base = home / ".claude" / "skills"
     return base / APP_NAME
@@ -492,8 +550,10 @@ def main() -> int:
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     ap.add_argument(
-        "--agent", choices=["claude", "opencode", "dir"], default="claude",
-        help="目标 agent：Claude Code / OpenCode / 自定义目录",
+        "--agent",
+        choices=["claude", "opencode", "workbuddy", "dir"],
+        default="claude",
+        help="目标 agent：Claude Code / OpenCode / WorkBuddy / 自定义目录",
     )
     ap.add_argument("--target", default=None, help="--agent dir 时的目标目录")
     ap.add_argument("--skip-venv", action="store_true", help="跳过 pdf2zh 安装（已装过时用）")
@@ -511,15 +571,17 @@ def main() -> int:
     if not args.skip_venv:
         uv = ensure_uv()
         install_venv(skill_dir, uv)
+        # 补丁必须在 venv 装好之后跑：它修补的正是 site-packages 里的文件
+        apply_patches(skill_dir)
     if not args.skip_copy:
         copy_skill_files(skill_dir)
     if not args.skip_config:
         configure(skill_dir)
 
     python, pdf2zh = venv_paths(skill_dir)
-    pprint("\n[4/4] 安装完成 🎉")
+    pprint("\n[5/5] 安装完成 🎉")
     pprint("  ── 现在你可以：")
-    pprint(f"    Claude Code 里直接说「翻译这篇 PDF」；或手动执行：")
+    pprint(f"    在你的 Agent 里直接说「翻译这篇 PDF」；或手动执行：")
     if is_windows():
         pprint(f'    bash  :  "{skill_dir}/run.sh" paper.pdf -o out/')
         pprint(f'    cmd   :  "{skill_dir}\\run.cmd" paper.pdf -o out\\')
@@ -528,6 +590,9 @@ def main() -> int:
     pprint("    批量  :  run.sh --dir papers/")
     pprint("    GUI   :  run.sh -i")
     pprint("    测试  :  run.sh --version")
+    pprint("")
+    pprint("  ── 交付前请务必自检（pdf2zh 不会 100% 翻译成功）：")
+    pprint(f'    python "{skill_dir}/assets/qa_check.py" 原.pdf 译文.pdf')
     return 0
 
 
