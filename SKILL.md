@@ -253,6 +253,18 @@ python "$SKILL_DIR/assets/audit_cache.py" --repair 990 --apply   # 修复指定�
 > python "$SKILL_DIR/patches/repair_env.py"
 > ```
 
+### 机器级（本机 WMI 异常时，由 `assets/run_pdf2zh.py` 自动探测）
+
+| 级别 | 缺陷 | 症状 | 修法 |
+|---|---|---|---|
+| **P1-1** | 本机 WMI 服务假死（`winmgmt` 显示 Running，但查询无响应） | `platform.machine()` / `platform.platform()` 永久挂起 → pdf2zh **卡在 import 阶段**（日志 0 字节、CPU=0，看着像"没启动"）；`openai` 客户端**每次 HTTP 请求**也调 `platform.platform()` → 翻译线程逐个卡死，babeldoc 线程池永远等不到 worker 返回（"翻译完了但排版阶段无限等待"） | 启动器先在子进程里探测（默认 8s 超时），确认卡死才让 `platform._wmi_query` 直接抛 `OSError`；标准库随即走它自带的回退分支（环境变量 / 注册表），`platform()` / `machine()` / `processor()` 取值仍是真值 |
+
+> 该补丁**只在探测到 WMI 无响应时才生效**，健康机器上完全不做改动。
+> 手动控制：`PDF2ZH_WMI_SHIM=1` / `0` 强制开 / 关，
+> `PDF2ZH_WMI_PROBE_TIMEOUT=8` 调整探测超时秒数。
+> 注意：`run.sh` / `run.cmd` 走的是 `assets/run_pdf2zh.py`；
+> 若你绕过入口直接调 `pdf2zh.exe`，就不会带上这层防护。
+
 ### 行为级（引擎本身的问题，需要人工介入）
 
 | 现象 | 说明 | 应对 |
@@ -301,7 +313,9 @@ python "$SKILL_DIR/assets/audit_cache.py" --repair 990 --apply   # 修复指定�
 | `assets/fix_figure_labels.py` | 修复图内旋转标签被重排成竖排 |
 | `assets/fix_watermark.py` | 去 BabelDOC 推广页脚 + 原样写回标题 |
 | `assets/apply_glossary.py` | 路线 B：翻译后按术语表修补 |
+| `assets/run_pdf2zh.py` | 带 WMI 挂死防护的启动器（`run.sh` / `run.cmd` 实际调用它） |
 | `patches/repair_env.py` | 修补上游 pdf2zh / babeldoc 的 4 个缺陷（幂等） |
+| `patches/wmi_shim.py` | 绕开本机 WMI 查询卡死（由启动器自动探测调用） |
 
 ## 5. 其他
 

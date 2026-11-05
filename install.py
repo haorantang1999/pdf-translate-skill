@@ -278,6 +278,7 @@ def copy_skill_files(skill_dir: Path) -> None:
         "audit_cache.py",      # 翻译缓存审计与修复
         "fix_figure_labels.py",  # 修复图内旋转标签被重排成竖排
         "fix_watermark.py",    # 去掉 BabelDOC 推广页脚并写回标题
+        "run_pdf2zh.py",       # 带 WMI 挂死防护的 pdf2zh 启动器
     ):
         src = REPO_SKILL / "assets" / name
         if src.exists():
@@ -358,6 +359,17 @@ if [ -n "${PDF2ZH_PROMPT:-}" ] && [ -f "${PDF2ZH_PROMPT:-}" ]; then
   ARGS+=(--prompt "$PDF2ZH_PROMPT")
 fi
 
+# --- 启动器：优先走 assets/run_pdf2zh.py（内置 WMI 挂死防护）---
+PY=""
+for c in "$SKILL_DIR/.venv/Scripts/python.exe" "$SKILL_DIR/.venv/bin/python"; do
+  if [ -x "$c" ]; then PY="$c"; break; fi
+done
+if [ -z "$PY" ]; then PY="$(command -v python3 || command -v python || true)"; fi
+
+if [ -n "$PY" ] && [ -f "$SKILL_DIR/assets/run_pdf2zh.py" ]; then
+  exec "$PY" "$SKILL_DIR/assets/run_pdf2zh.py" "${ARGS[@]}" "$@"
+fi
+
 exec "$PDF2ZH" "${ARGS[@]}" "$@"
 '''
 
@@ -389,7 +401,18 @@ if defined PDF2ZH_SERVICE (
 )
 if defined PDF2ZH_PROMPT if exist "%PDF2ZH_PROMPT%" set "ARGS=%ARGS% --prompt "%PDF2ZH_PROMPT%""
 
-"%PDF2ZH%" %ARGS% %*
+rem Launcher: prefer assets/run_pdf2zh.py (built-in WMI hang protection).
+rem On Windows, platform.platform() goes through WMI; on machines whose WMI
+rem service is wedged this hangs forever -- both at pdf2zh import time and on
+rem every HTTP request. The launcher probes WMI first and patches only if needed.
+set "PDF2ZH_PY=%~dp0.venv\Scripts\python.exe"
+if not exist "%PDF2ZH_PY%" set "PDF2ZH_PY=python"
+
+if exist "%~dp0assets\run_pdf2zh.py" (
+  "%PDF2ZH_PY%" "%~dp0assets\run_pdf2zh.py" %ARGS% %*
+) else (
+  "%PDF2ZH%" %ARGS% %*
+)
 endlocal
 '''
 

@@ -120,9 +120,15 @@ def main() -> int:
     print(f"[2 page size]  source={s_sz}  translated={o_sz}")
     if args.dual:
         expect = sorted({(round(w * 2, 1), h) for (w, h) in s_sz})
-        if o_sz != expect:
+        # 用容差比较代替直接相等：round(w*2,1) 与 round(w,1)*2 之间可能差 0.1pt
+        # （如 413.858 -> 827.716 vs round(413.9,1)*2=827.8），会让完全正确的
+        # dual 产物被误判成 MISMATCH。改用 0.5pt 容差。
+        ok = (len(o_sz) == len(expect)
+              and all(abs(a[0] - b[0]) <= 0.5 and abs(a[1] - b[1]) <= 0.5
+                      for a in o_sz for b in expect))
+        if not ok:
             hard_fail = True
-            print(f"             !! dual 应为 {expect}")
+            print(f"             !! dual 应为 {expect} (实际 {o_sz})")
     else:
         if o_sz != s_sz:
             hard_fail = True

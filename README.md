@@ -216,6 +216,12 @@ python assets/qa_check.py 原.pdf out/paper.zh.dual.pdf --dual
 注意：重装会把 site-packages 覆盖回原版，**升级后补跑一次**
 `python patches/repair_env.py`（或直接重跑完整 install）。
 
+**翻译一直没反应、日志 0 字节、CPU 占用 0%？** 多半是本机 WMI 服务假死
+（`winmgmt` 显示 Running，但查询无响应），`platform.machine()` / `platform.platform()`
+会永久挂起，pdf2zh 卡在 import 阶段。启动器会自动探测（子进程 + 超时），
+确认卡死就打上 `patches/wmi_shim.py` 绕行，**健康机器上不会触发**。
+手动控制用 `PDF2ZH_WMI_SHIM=1` / `0`。
+
 **OpenCode 怎么装？** `python install.py --agent opencode`。
 WorkBuddy 用 `python install.py --agent workbuddy`。
 
