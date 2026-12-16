@@ -58,11 +58,33 @@ def image_count(doc):
     return sum(len(p.get_image_info()) for p in doc)
 
 
-def scan_untranslated(doc, threshold=0.35, min_words=12):
+def translated_clip(page, dual):
+    """dual 页是左右拼版（默认左原文 / 右译文），返回译文那半的裁剪矩形。
+
+    不硬编码左右：`--dual-translate-first` 会把译文放左边，所以按哪半边
+    CJK 更多来判断。mono 返回 None。
+    """
+    if not dual:
+        return None
+    r = page.rect
+    mid = r.x0 + r.width / 2
+    left = fitz.Rect(r.x0, r.y0, mid, r.y1)
+    right = fitz.Rect(mid, r.y0, r.x1, r.y1)
+    cl = len(CJK.findall(page.get_text("text", clip=left)))
+    cr = len(CJK.findall(page.get_text("text", clip=right)))
+    return right if cr >= cl else left
+
+
+def _blocks(page, dual):
+    clip = translated_clip(page, dual)
+    return page.get_text("blocks", clip=clip) if clip is not None else page.get_text("blocks")
+
+
+def scan_untranslated(doc, threshold=0.35, min_words=12, dual=False):
     """整块英文残留。返回 [(页码, 比例, 文本)]"""
     hits = []
     for pno in range(doc.page_count):
-        for b in doc[pno].get_text("blocks"):
+        for b in _blocks(doc[pno], dual):
             t = b[4].strip()
             if len(t) < 40:
                 continue
@@ -73,11 +95,11 @@ def scan_untranslated(doc, threshold=0.35, min_words=12):
     return hits
 
 
-def scan_vertical(doc):
+def scan_vertical(doc, dual=False):
     """逐字竖排工件：块被拆成 >=4 行且多数行只有 1-2 个字符。"""
     hits = []
     for pno in range(doc.page_count):
-        for b in doc[pno].get_text("blocks"):
+        for b in _blocks(doc[pno], dual):
             t = b[4].strip()
             if not t:
                 continue
@@ -163,17 +185,19 @@ def main() -> int:
 
     # 3. 图像数
     s_img, o_img = image_count(src), image_count(out)
-    print(f"[3 images]     source={s_img}  translated={o_img}  (delta={o_img - s_img:+d})")
-    if o_img < s_img:
+    base_img = s_img * 2 if args.dual else s_img   # dual 两侧各放一份图
+    print(f"[3 images]     source={s_img}  translated={o_img}  (delta={o_img - base_img:+d})")
+    if o_img < base_img:
         hard_fail = True
         print("             !! 图像减少，图表可能丢失")
-    elif o_img > s_img:
-        warn.append(f"图像 +{o_img - s_img}（通常是回填图内标签的位图，确认即可）")
+    elif o_img > base_img:
+        warn.append(f"图像 +{o_img - base_img}（通常是回填图内标签的位图，确认即可）")
 
-    # 4. CJK 占比（逐页）
+    # 4. CJK 占比（逐页；dual 只看译文那半）
     ratios = []
     for p in out:
-        t = p.get_text("text")
+        clip = translated_clip(p, args.dual)
+        t = p.get_text("text", clip=clip) if clip is not None else p.get_text("text")
         cn = len(CJK.findall(t))
         en = len(EN_WORD.findall(t))
         ratios.append(cn / max(1, cn + en))
@@ -185,7 +209,14 @@ def main() -> int:
 
     # 5. 数值保真
     src_text = "".join(src[p].get_text() for p in range(src.page_count))
-    out_text = "".join(out[p].get_text() for p in range(out.page_count))
+    out_text = "".join(
+        (
+            out[p].get_text("text", clip=translated_clip(out[p], args.dual))
+            if args.dual
+            else out[p].get_text()
+        )
+        for p in range(out.page_count)
+    )
     out_flat = re.sub(r"\s+", "", out_text)   # 只对译文侧去空白：源侧去空白会把相邻年份并成一个数
     nums = sorted({n for n in NUM.findall(src_text) if len(n) > 1}, key=len, reverse=True)
     top = nums[: args.numbers]
@@ -203,7 +234,7 @@ def main() -> int:
         hard_fail = True
 
     # 7. 漏译块
-    untr = scan_untranslated(out)
+    untr = scan_untranslated(out, dual=args.dual)
     print(f"[7 untranslated] suspicious blocks={len(untr)}")
     for pno, ratio, t in untr:
         print(f"              p{pno} ratio={ratio:.2f} {t[:88]!r}")
@@ -211,7 +242,7 @@ def main() -> int:
         warn.append(f"{len(untr)} 个疑似漏译块（图内文本 / 参考文献 / 作者机构属正常保留）")
 
     # 8. 竖排工件
-    vert = scan_vertical(out)
+    vert = scan_vertical(out, dual=args.dual)
     print(f"[8 vertical]    逐字竖排工件={len(vert)}")
     for pno, nl, r, bbox in vert:
         print(f"              p{pno} lines={nl} short_ratio={r:.2f} bbox={tuple(round(v) for v in bbox)}")

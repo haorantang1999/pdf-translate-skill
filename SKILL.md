@@ -78,7 +78,9 @@ babeldoc 不会 100% 翻译成功，不验一遍会把半成品交出去：
 - **不要用裸 `python`**：Windows 上 PATH 里的 `python` 常是 Microsoft Store 存根，
   必须走 `run.sh` / `run.cmd`，它们会显式指定 venv 解释器。
 - **onnxruntime 是硬依赖**：版面分析靠 DocLayout-YOLO，无法跳过；首次运行会下载模型。
-- **推理模型的输出上限**：babeldoc 把 `max_tokens` 写死 2048，reasoning 会把它吃光，
-  导致整段译文为空并被写进缓存。`launch.py` 已默认抬到 `PDFT_MAX_TOKENS=8192`
-  并在空响应时重试；端点不接受大 `max_tokens` 就调低，或换非推理模型。
+- **推理模型**：babeldoc 把 `max_tokens` 写死 2048，reasoning 会把它吃光，
+  导致整段译文为空并被写进缓存；推理型模型还会把自述（"Wait… Need continue"）
+  写进译文、截断 JSON 数组。`launch.py` 已默认抬到 `PDFT_MAX_TOKENS=8192`、
+  校验返回内容（空 / 泄漏 / 非 JSON 数组都会重试）、启动时清掉这些坏缓存。
+  端点不接受大 `max_tokens` 就调低，或换非推理模型。
 - 升级引擎后要重建 venv（babeldoc 0.8.2 要求 Python ≥3.11、pymupdf ≥1.26.7）。

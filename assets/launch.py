@@ -27,7 +27,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -74,8 +76,64 @@ _load_env()
 # 空、finish_reason=length；babeldoc 对 None 调 .strip() 抛错 -> fallback 把
 # 空串写进缓存 -> 该段落永久没有译文（重跑还会命中这条坏缓存）。
 #
-# 在运行时把上限抬到 PDFT_MAX_TOKENS（默认 8192）并在空响应时重试，
-# 不改 site-packages。可用 PDFT_MAX_TOKENS / PDFT_EMPTY_RETRIES 覆盖。
+# 推理型模型还会把"内心独白"直接写进 content（实测样本：
+#   "……这 enhances? Wait this last phrase Chinese. "这 enhances" Need continue."）。
+# 正常译文里不该出现这类自述短语；结构化 prompt 的返回必须是 JSON 数组，
+# 不是 JSON 就说明被截断/被污染。两种坏响应都重试。
+#
+# 全部在运行时做，不改 site-packages。
+# 可用 PDFT_MAX_TOKENS（默认 8192）/ PDFT_EMPTY_RETRIES（默认 3）覆盖。
+
+# 推理泄漏自述短语。正常译文里不出现，命中即认为污染。
+_LEAK_RE = re.compile(
+    r"(?i)\b(?:"
+    r"need\s+(?:continue|translate)"
+    r"|this\s+last\s+phrase"
+    r"|analysis\s+not\s+output"
+    r"|let\s+me\s+(?:think|check|continue|translate)"
+    r"|i\s+(?:need|should|will)\s+(?:to\s+)?(?:continue|translate|check)"
+    r"|wait[,\s]+this"
+    r"|hmm+[,\s]+"
+    r"|final\s+proper"
+    r"|okay[,\s]+(?:so|let\s+me)"
+    r")\b"
+)
+
+
+def _is_structured(messages) -> bool:  # noqa: ANN001
+    """babeldoc 的结构化 prompt 要求返回 JSON 数组（含 "Structure Rules" 段）。"""
+    try:
+        for m in messages or []:
+            c = m.get("content")
+            if isinstance(c, str) and "Structure Rules" in c:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def _valid_json_array(text: str) -> bool:
+    s = (text or "").strip()
+    if s.startswith("```"):
+        s = s.split("\n", 1)[-1].rsplit("```", 1)[0].strip()
+    try:
+        return isinstance(json.loads(s), list)
+    except Exception:
+        return False
+
+
+def _bad_response(content: str, structured: bool) -> bool:
+    """True = 这次返回不可用，需要重试。"""
+    c = (content or "").strip()
+    if not c:
+        return True  # reasoning 吃满预算 -> content 为空
+    if _LEAK_RE.search(c):
+        return True  # 推理过程泄漏进 content
+    if structured and not _valid_json_array(c):
+        return True  # 截断 / 破坏的 JSON 数组
+    return False
+
+
 def _guard_reasoning_budget() -> None:
     try:
         from openai.resources.chat.completions import Completions
@@ -97,16 +155,16 @@ def _guard_reasoning_budget() -> None:
     def create(self, *args, **kwargs):  # noqa: ANN001
         if (kwargs.get("max_tokens") or 0) < budget:
             kwargs["max_tokens"] = budget
+        structured = _is_structured(kwargs.get("messages"))
         response = None
         for attempt in range(retries):
             response = orig(self, *args, **kwargs)
-            msg = None
+            content = ""
             try:
-                msg = response.choices[0].message
+                content = response.choices[0].message.content or ""
             except Exception:
                 pass
-            # 只有拿到非空 content 才算成功；空响应多半是 reasoning 吃满预算
-            if msg is not None and (msg.content or "").strip():
+            if not _bad_response(content, structured):
                 return response
             time.sleep(1.5 * (attempt + 1))
         return response
@@ -116,7 +174,12 @@ def _guard_reasoning_budget() -> None:
 
 
 def _clean_poisoned_cache() -> None:
-    """清掉缓存里译文为空的坏行（否则会一直命中、整段不译）。"""
+    """清掉缓存中的坏行，让下次重跑自动重译：
+
+    - 空译文（reasoning 吃满预算后 fallback 写进去的残留）
+    - 泄漏推理过程的译文
+    - 结构化 prompt 但返回的不是合法 JSON 数组（被截断）
+    """
     import sqlite3
 
     db = Path.home() / ".cache" / "babeldoc" / "cache.v1.db"
@@ -126,13 +189,24 @@ def _clean_poisoned_cache() -> None:
         con = sqlite3.connect(str(db))
         cur = con.cursor()
         cur.execute(
-            "delete from _translationcache where trim(coalesce(translation,''))=''"
+            "select rowid, original_text, translation from _translationcache"
         )
-        removed = cur.rowcount
+        bad: list[int] = []
+        for rid, orig, trans in cur.fetchall():
+            t = (trans or "").strip()
+            if not t or _LEAK_RE.search(t):
+                bad.append(rid)
+            elif "Structure Rules" in (orig or "") and not _valid_json_array(t):
+                bad.append(rid)
+        for rid in bad:
+            cur.execute("delete from _translationcache where rowid = ?", (rid,))
         con.commit()
         con.close()
-        if removed:
-            print(f"[launch] 清理了 {removed} 条空译文缓存。", file=sys.stderr)
+        if bad:
+            print(
+                f"[launch] 清理了 {len(bad)} 条坏缓存（空译文/推理泄漏/截断 JSON）。",
+                file=sys.stderr,
+            )
     except Exception:  # pragma: no cover —— 缓存清理失败不应阻断翻译
         pass
 
