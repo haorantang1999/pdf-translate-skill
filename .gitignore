@@ -20,5 +20,6 @@ outputs/
 .vscode/
 *.log
 
-# ---- Claude Code 会话本地配置（含个人路径，不入库）----
+# ---- Agent 工作区本地数据（不入库）----
+.workbuddy/
 .claude/

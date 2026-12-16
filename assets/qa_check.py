@@ -4,26 +4,28 @@
 qa_check.py —— 译文 PDF 一站式验收
 ==================================
 
-pdf2zh **不会 100% 翻译成功**，交付前必须验一遍。SKILL.md §2.5 只给了 6 行体检代码，
-这里把它做成一个能直接跑的完整检查器，一次覆盖 9 类已知坑：
+babeldoc **不会 100% 翻译成功**，交付前必须验一遍。这里把它做成一个能直接跑的
+完整检查器，一次覆盖 8 类已知坑：
 
-  1. 页数        源 vs 译文必须一致（babeldoc 整段重排时容易掉页）
+  1. 页数        源 vs 译文必须一致（整段重排时容易掉页）
   2. 页面尺寸    mono 必须与源逐页一致；dual 应为宽度的 2 倍
   3. 图像数      用 get_image_info()（get_images(full=True) 会漏计内联图 xref=0）
-  4. CJK 占比    逐页统计，逐字竖排的图内标签会拉低占比
+  4. CJK 占比    逐页统计，全图页 / 参考文献页会拉低占比
   5. 数值保真    源文最长的 N 个数值逐个在译文里查（只对译文侧去空白）
   6. 专名保真    模型名 / 机构名不能被吃掉
   7. 漏译块      整块英文残留（摘要漏译是高频坑）
   8. 竖排工件    被重排成"逐字竖排"的图内标签
-  9. 推广页脚    BabelDOC 注入的第三方宣传语
 
 用法
 ----
-    python assets/qa_check.py <source.pdf> <translated.pdf>
-    python assets/qa_check.py <source.pdf> <translated.pdf> --dual
-    python assets/qa_check.py source.pdf out.pdf --proper "dLLM,SEDD,LLaDA"
+    run.sh --qa <source.pdf> <translated.pdf>
+    run.sh --qa <source.pdf> <translated.pdf> --dual
+    run.sh --qa source.pdf out.pdf --proper "dLLM,SEDD,LLaDA"
 
 退出码：0 = 通过（可能有需人工确认的项），1 = 有硬性失败项。
+
+注：babeldoc 0.8.2 不再注入可见推广页脚（只在 PDF metadata 的 producer 字段留痕），
+因此不再检查水印。
 """
 
 from __future__ import annotations
@@ -33,14 +35,13 @@ import re
 import sys
 
 try:
-    import fitz
+    import pymupdf as fitz
 except ImportError:
-    sys.exit("需要 PyMuPDF：python -m pip install pymupdf")
+    sys.exit("需要 PyMuPDF：uv pip install pymupdf")
 
 CJK = re.compile(r"[\u4e00-\u9fff]")
 EN_WORD = re.compile(r"[A-Za-z][A-Za-z\-']{2,}")
 NUM = re.compile(r"\d+(?:[.,]\d+)*%?")
-WATERMARK_MARKERS = ["BabelDOC", "PDFMathTranslate", "由 BabelDOC", "pdf2zh"]
 
 DEFAULT_PROPER = [
     "OpenAI", "Google", "BERT", "Mamba",
@@ -188,12 +189,6 @@ def main() -> int:
     print(f"[8 vertical]    逐字竖排工件={len(vert)}")
     for pno, nl, r, bbox in vert:
         print(f"              p{pno} lines={nl} short_ratio={r:.2f} bbox={tuple(round(v) for v in bbox)}")
-
-    # 9. 推广页脚
-    wm = [m for m in WATERMARK_MARKERS if m in out_text]
-    print(f"[9 watermark]   markers={wm or 'none'}")
-    if wm:
-        warn.append("存在 BabelDOC 推广页脚，用 assets/fix_watermark.py 清除")
 
     print("=" * 72)
     for w in warn:
