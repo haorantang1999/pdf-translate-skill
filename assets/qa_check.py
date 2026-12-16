@@ -21,6 +21,7 @@ babeldoc **不会 100% 翻译成功**，交付前必须验一遍。这里把它�
     run.sh --qa <source.pdf> <translated.pdf>
     run.sh --qa <source.pdf> <translated.pdf> --dual
     run.sh --qa source.pdf out.pdf --proper "dLLM,SEDD,LLaDA"
+    run.sh --qa source.pdf out.pdf --pages 1-3      # 翻译时用了 -p 1-3
 
 退出码：0 = 通过（可能有需人工确认的项），1 = 有硬性失败项。
 
@@ -89,11 +90,29 @@ def scan_vertical(doc):
     return hits
 
 
+def parse_pages(spec: str, total: int) -> list[int]:
+    """把 "1-3,7" 解析成 0-based 页索引列表，语义与 babeldoc --pages 一致。"""
+    idx: list[int] = []
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            start = int(a) if a else 1
+            end = int(b) if b else total
+            idx.extend(range(start - 1, min(end, total)))
+        else:
+            idx.append(int(part) - 1)
+    return [i for i in idx if 0 <= i < total]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="译文 PDF 一站式验收")
     ap.add_argument("source")
     ap.add_argument("translated")
     ap.add_argument("--dual", action="store_true", help="译文是左右对照版")
+    ap.add_argument("--pages", default="", help="翻译时用的 -p 范围，如 1-3,7；只拿这些页和译文比对")
     ap.add_argument("--proper", default="", help="逗号分隔的专名白名单（模型名/机构名）")
     ap.add_argument("--numbers", type=int, default=40, help="抽检多少个最长数值")
     ap.add_argument("--cjk-threshold", type=float, default=0.25, help="逐页 CJK 占比下限")
@@ -101,6 +120,13 @@ def main() -> int:
 
     src = fitz.open(args.source)
     out = fitz.open(args.translated)
+
+    if args.pages:
+        keep = parse_pages(args.pages, src.page_count)
+        if not keep:
+            sys.exit(f"--pages {args.pages} 在源文件 {src.page_count} 页内没有匹配到任何页")
+        src.select(keep)
+        print(f"注意：按 --pages {args.pages} 只比对源文件 {len(keep)} 页")
 
     print("=" * 72)
     print("source     :", args.source)

@@ -61,6 +61,13 @@ babeldoc 不会 100% 翻译成功，不验一遍会把半成品交出去：
 "$SKILL_DIR/run.sh" --qa 原.pdf out/paper.zh.dual.pdf --dual
 ```
 
+翻译时用了 `-p` 就必须把同样的范围告诉验收脚本，否则它会拿裁剪过的译文去比整份源文件、
+误报 FAILED：
+
+```bash
+"$SKILL_DIR/run.sh" --qa 原.pdf out/paper.zh.mono.pdf --pages 1-5
+```
+
 检查页数 / 页面尺寸 / 图像数 / 逐页 CJK 占比 / 数值保真 / 专名保真 / 漏译块 / 竖排工件。
 退出码 0 = 通过（可能仍有 WARN 要人工确认）。
 
