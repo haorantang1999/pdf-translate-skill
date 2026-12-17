@@ -96,7 +96,11 @@ def scan_untranslated(doc, threshold=0.35, min_words=12, dual=False):
 
 
 def scan_vertical(doc, dual=False):
-    """逐字竖排工件：块被拆成 >=4 行且多数行只有 1-2 个字符。"""
+    """逐字竖排工件：块被拆成 >=4 行且多数行只有 1-2 个 CJK 字符。
+
+    只统计含 CJK 的短行 —— 表格里的 ✓/× 勾选列、公式下方 {z} 花括号标签
+    每行也只有一两个字符，但都不是中文，否则整张表都会被报成竖排工件。
+    """
     hits = []
     for pno in range(doc.page_count):
         for b in _blocks(doc[pno], dual):
@@ -106,8 +110,12 @@ def scan_vertical(doc, dual=False):
             lines = [ln.strip() for ln in t.splitlines() if ln.strip()]
             if len(lines) < 4:
                 continue
-            short = sum(1 for ln in lines if len(ln) <= 2)
-            if short / len(lines) >= 0.6:
+            short = sum(
+                1
+                for ln in lines
+                if len(ln) <= 2 and any(CJK.match(c) for c in ln)
+            )
+            if short >= 3 and short / len(lines) >= 0.6:
                 hits.append((pno + 1, len(lines), short / len(lines), b[:4]))
     return hits
 
